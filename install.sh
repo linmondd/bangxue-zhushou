@@ -17,7 +17,7 @@ while [ $# -gt 0 ]; do
   shift
 done
 if ! command -v "$python" >/dev/null; then
-  echo "源码安装需要 Python 3.9+，也可以使用已打包的控制面板。" >&2
+  echo "源码安装需要 Python 3.10+，也可以使用已打包的控制面板。" >&2
   exit 1
 fi
 find_system_chrome() {
@@ -40,10 +40,7 @@ find_system_chrome() {
 mkdir -p "$base" "$bin"
 venv="$base/venv"
 if [ ! -x "$venv/bin/python" ]; then "$python" -m venv "$venv"; fi
-"$venv/bin/python" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else "请使用 Python 3.9 或更高版本")'
-if [[ "$extra" == *,mcp ]]; then
-  "$venv/bin/python" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else "MCP 需要 Python 3.10+，请使用新版 Python 与新的 BANGXUE_HOME")'
-fi
+"$venv/bin/python" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else "请使用 Python 3.10 或更高版本")'
 echo "正在安装本版本及浏览器组件…"
 # Build from this checkout, so a historical dist wheel cannot override edits.
 "$venv/bin/python" -m pip install "$dir[$extra]"

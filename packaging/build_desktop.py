@@ -50,6 +50,7 @@ def main():
     subprocess.run([*args, str(ROOT / "packaging" / "desktop.py")], cwd=ROOT, check=True)
     if sys.platform == "darwin":
         app = OUT / (name + ".app")
+        subprocess.run(["codesign", "--force", "--deep", "--sign", "-", str(app)], check=True)
         subprocess.run(["ditto", "-c", "-k", "--sequesterRsrc", "--keepParent",
                         str(app), str(archive)], check=True)
     elif sys.platform == "win32":

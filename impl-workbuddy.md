@@ -92,7 +92,7 @@ stdout 是 JSON；若 WorkBuddy 读取标准输出不方便（尤其 Windows win
 2. 输出两行，格式如下（版本号、Python 小版本号和驱动名随本机环境变化，驱动为 `playwright` 或 `webbridge` 都正常）：
 
 ```text
-帮学助手 0.3.2 · Python 3.12.10 · 驱动 playwright
+帮学助手 0.4.0 · Python 3.12.10 · 驱动 playwright
 已从平台页面确认当前会话可用
 ```
 

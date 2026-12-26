@@ -1,6 +1,6 @@
 # 变更记录
 
-## 0.4.0（开发中）
+## 0.4.0 — 2026-12-26
 
 - 修复已完成页面无归属凭据时 `recapture` 标记未写入状态文件的问题。
 - CLI 超时看门狗改为先写 `.pause` 暂停标记并留出收尾宽限期，期满才兜底强退；`run`/`monitor`/`watch` 退出时回收驱动；`watch --interval` 拒绝非正整数。
@@ -16,6 +16,9 @@
 - `install.ps1` 自检改用显式临时目录并在 `finally` 清理，不再在工作目录产生 `__main__` 目录；`install.ps1` 与 `install.sh` 末尾增加 `PATH` 检查及可执行的一行添加命令和重启终端提示。
 - `build_desktop.py` 构建前清理 `OUT` 与 `delivery/` 旧压缩产物，Windows 包名按架构动态命名 `Bangxue-Windows-{arch}.zip`（x64 / ARM64），修正 Linux `.tar.gz` docstring 说明；`smoke_desktop.py` 同步动态架构包名并隔离测试数据目录。
 - 入口收敛与文档单一事实源：`SKILL.md` 明确为唯一核心规则源并主推 `bangxue agent` / MCP `bangxue_agent`；CLI `--help` 增加命令分组，`capture`/`run`/`monitor`/`watch` 等标注为高级/排障命令；充实 `impl-workbuddy.md`（MCP JSON 配置、`bangxue_agent` 操作表、`bangxue doctor` 正常输出与异常核对）；`README.md`、`新手使用说明.md` 增加豆包桌面端「本地电脑」模式前置检查、macOS Gatekeeper 与 Windows SmartScreen 首次放行说明。
+- Python 最低版本统一收口为 `>=3.10`（`pyproject.toml`、`install.ps1`、`install.sh`、文档一致），版本号升至 `0.4.0`；保持核心 `dependencies = []`（新增 `-S` 无 site-packages 核心导入测试证明零强制第三方依赖）。
+- `smoke_desktop.py` 重构为 `main()` 并支持 Linux `.tar.gz` 分支；退出清理改为 `terminate()` + `wait(30)` 超时后 `kill()` 兜底；`test_real_chromium_panel` 在未下载内置 Chromium 时回退系统 Chrome 执行而不是直接跳过。
+- CI 门禁与发布闭环：`.github/workflows/desktop.yml` 新增 `pull_request` 与 `v*` tag 触发；pip 缓存（`setup-python`）与 macOS Playwright 浏览器缓存（`actions/cache`）；Windows 复用系统 Chrome 跳过 `playwright install chromium`；新增 macOS `install.sh --mcp` 实测并与 Windows `install.ps1 -Mcp` 对齐工作目录零残留与 PATH 提示断言；新增 `python -m build` 产包及 `Requires-Python >=3.10`、零强制依赖校验；新增敏感信息扫描必过项（`packaging/privacy_scan.py`）；第三方 Action 全部核对最新稳定 tag 并固定完整 commit SHA；macOS 打包加入 ad-hoc `codesign --force --deep --sign -`；新增 Tag 自动创建 GitHub Release、上传跨平台压缩包并生成 `SHA256SUMS.txt`；强化 `.gitignore` 防止状态/Cookie 文件入库。
 
 ## 0.3.2 — 2026-11-22
 

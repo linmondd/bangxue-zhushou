@@ -14,8 +14,8 @@ if (!(Test-Path $Python)) {
     else { Invoke-Checked "python" @("-m", "venv", $Venv) }
 }
 $Extra = if ($Mcp) { 'playwright,mcp' } else { 'playwright' }
-$Minor = if ($Mcp) { 10 } else { 9 }
-Invoke-Checked $Python @("-c", "import sys; sys.exit(0 if sys.version_info >= (3,$Minor) else 'Python 3.$Minor+ required')")
+$Minor = 10
+Invoke-Checked $Python @("-c", "import sys; sys.exit(0 if sys.version_info >= (3,$Minor) else 'Python 3.10+ required')")
 Invoke-Checked $Python @("-m","pip","install","$PSScriptRoot[$Extra]")
 $CheckDir = Join-Path ([System.IO.Path]::GetTempPath()) ("bangxue-check-" + [guid]::NewGuid().ToString("N"))
 $PreviousCheckDir = $env:BANGXUE_CHECK_DIR

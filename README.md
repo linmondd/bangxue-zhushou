@@ -8,6 +8,7 @@
 
 - [下载 Windows x64 版](https://github.com/linmondd/bangxue-zhushou/releases/latest/download/Bangxue-Windows-x64.zip)（Windows ARM64 对应 `Bangxue-Windows-arm64.zip`）
 - [下载 macOS Apple 芯片版](https://github.com/linmondd/bangxue-zhushou/releases/latest/download/Bangxue-macOS-arm64.zip)
+- [下载 SHA256 校验清单](https://github.com/linmondd/bangxue-zhushou/releases/latest/download/SHA256SUMS.txt)
 - [查看发布记录](https://github.com/linmondd/bangxue-zhushou/releases)
 
 完整解压后双击「帮学助手」，浏览器会打开学习工作台。
@@ -55,7 +56,7 @@ WorkBuddy 优先通过 MCP 配置 `bangxue-mcp` 并调用 `bangxue_agent`；也�
 
 ## 源码安装与高级命令
 
-Python 3.9+ 支持 CLI 与控制面板，MCP 需 Python 3.10+。macOS/Linux 运行 `bash install.sh`，Windows PowerShell 运行 `.\install.ps1`，随后执行 `bangxue panel`。MCP 安装选项为 `bash install.sh --mcp` 或 `.\install.ps1 -Mcp`。安装脚本会在目标 `bin` 目录不在 `PATH` 时打印一行 `export`（或 PowerShell）添加命令与重启终端提示。`install.sh` 检测到系统 Chrome 时默认跳过 Playwright Chromium 下载，需要独立 Chromium 时加 `--download-chromium`。
+Python 3.10+ 支持 CLI、控制面板与 MCP。macOS/Linux 运行 `bash install.sh`，Windows PowerShell 运行 `.\install.ps1`，随后执行 `bangxue panel`。MCP 安装选项为 `bash install.sh --mcp` 或 `.\install.ps1 -Mcp`。安装脚本会在目标 `bin` 目录不在 `PATH` 时打印一行 `export`（或 PowerShell）添加命令与重启终端提示。`install.sh` 检测到系统 Chrome 时默认跳过 Playwright Chromium 下载，需要独立 Chromium 时加 `--download-chromium`。
 
 配置本机平台可运行 `bangxue site --url "https://learning.example.test"`（换成你的学习平台 HTTPS 地址）。已有 WebBridge 环境的 CLI 可复用已登录浏览器，未配置时使用专用资料目录的浏览器（优先系统 Chrome）。全局参数 `--driver`、`--zoom`、`--profile` 需放在子命令前。
 
