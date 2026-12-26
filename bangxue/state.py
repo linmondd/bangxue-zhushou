@@ -82,17 +82,70 @@ def save(path, st):
             os.unlink(tmp)
 
 
-def acquire_lock(path, wait=False):
-    """进程/线程公用的文件锁。巡检不排队，控制指令可等待当前操作退出。"""
-    f = open(os.fspath(path) + ".lock", "a+b")
+def _holder_pid(f, lock_path):
+    # Byte 0 stays locked for cross-version interop; the PID lives at bytes 1..11
+    # so readers can seek past the locked byte on Windows.
+    for read in (lambda: (f.seek(1), f.read(11))[1],
+                 lambda: _read_pid_from_disk(lock_path),
+                 lambda: (f.seek(0), f.read(32))[1]):
+        try:
+            digits = "".join(ch for ch in read().decode("ascii", "ignore") if ch.isdigit())
+            if digits and int(digits) > 0:
+                return int(digits)
+        except OSError:
+            continue
+    return None
+
+
+def _read_pid_from_disk(lock_path):
+    try:
+        with open(lock_path, "rb") as other:
+            other.seek(1)
+            return other.read(11)
+    except OSError:
+        return b""
+
+
+def _record_pid(f):
+    try:
+        f.seek(1)
+        f.write(f"{os.getpid():010d}\n".encode("ascii"))
+        f.flush()
+    except OSError:
+        pass
+
+
+def _lock_timeout(path, lock_path, timeout, f):
+    pid = _holder_pid(f, lock_path)
+    holder = f"（占用进程 PID：{pid}）" if pid is not None else ""
+    raise TimeoutError(
+        f"等待文件锁超时（{timeout:g} 秒）：{path}{holder}。"
+        "请检查是否仍有 bangxue 或「帮学助手」进程占用该状态；确认无任务运行后，"
+        "在任务管理器/进程列表中结束残留进程再重试（锁文件 " + lock_path + " 可保留，无需删除）"
+    )
+
+
+def acquire_lock(path, wait=False, timeout=30.0):
+    """进程/线程公用的文件锁。巡检不排队；控制指令等待时默认最多 30 秒，超时抛 TimeoutError。"""
+    lock_path = os.fspath(path) + ".lock"
+    fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o666)
+    f = os.fdopen(fd, "r+b")
+    try:
+        if os.fstat(fd).st_size == 0:
+            f.seek(0)
+            f.write(b"L")
+            f.flush()
+    except OSError:
+        pass
+    deadline = None if timeout is None else time.monotonic() + max(0.0, float(timeout))
     try:
         if os.name == "nt":
             import msvcrt
-            f.seek(0)
-            # A region may extend past EOF. All processes lock byte zero.
             while True:
+                f.seek(0)
                 try:
                     msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+                    _record_pid(f)
                     return f
                 except OSError as exc:
                     if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
@@ -100,15 +153,24 @@ def acquire_lock(path, wait=False):
                     if not wait:
                         f.close()
                         return None
-                    time.sleep(0.1)
+                    remaining = None if deadline is None else deadline - time.monotonic()
+                    if remaining is not None and remaining <= 0:
+                        _lock_timeout(path, lock_path, timeout, f)
+                    time.sleep(0.1 if remaining is None else min(0.05, max(0.0, remaining)))
         import fcntl
-        flags = fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB
-        try:
-            fcntl.flock(f, flags)
-        except BlockingIOError:
-            f.close()
-            return None
-        return f
+        while True:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                _record_pid(f)
+                return f
+            except BlockingIOError:
+                if not wait:
+                    f.close()
+                    return None
+                remaining = None if deadline is None else deadline - time.monotonic()
+                if remaining is not None and remaining <= 0:
+                    _lock_timeout(path, lock_path, timeout, f)
+                time.sleep(0.1 if remaining is None else min(0.05, max(0.0, remaining)))
     except BaseException:
         f.close()
         raise

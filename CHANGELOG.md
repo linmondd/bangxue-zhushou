@@ -1,5 +1,14 @@
 # 变更记录
 
+## 0.4.0（开发中）
+
+- 修复已完成页面无归属凭据时 `recapture` 标记未写入状态文件的问题。
+- CLI 超时看门狗改为先写 `.pause` 暂停标记并留出收尾宽限期，期满才兜底强退；`run`/`monitor`/`watch` 退出时回收驱动；`watch --interval` 拒绝非正整数。
+- 文件锁等待增加默认 30 秒超时（可配置 `timeout`），超时抛出含占用进程 PID 与排障提示的 `TimeoutError`；锁文件第 1–11 字节记录持锁 PID，第 0 字节锁位置保持兼容。
+- MCP `bangxue_status(live=True)` 的状态读取与活体检查合并到同一单线程任务执行，消除竞态。
+- Playwright 专用浏览器连接超时或关闭时可靠回收子进程（`terminate`/`kill` 兜底）；改用 CDP `Browser.close` 关闭专用浏览器进程树，修复 `browser.close()` 仅断开 CDP 导致每次空等 10 秒并残留 Chromium 的问题；连接失败报告最后一次错误摘要，清理步骤互相隔离异常。
+- WebBridge `opened_by` 兼容 `data: null`，`open` 写入创建凭据失败时回收刚打开的新标签；`verify_record` 通过 `window.__bangxuePageToken` 与 URL 原子核验支持重连关页，并说明 URL 选择上下文的协议限制；`use` 切回 100% 时重置页面缩放。
+
 ## 0.3.2 — 2026-11-22
 
 - 面板首屏显示任务进度、核验结果、排队班级和待处理事项。手动设置可展开，任务运行时可直接暂停。

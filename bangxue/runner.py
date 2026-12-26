@@ -27,6 +27,7 @@ def _inspect_class(driver, path, wid, title, concurrency, log, evidence):
         if classes.is_complete(rows) and st is not None:
             if st.get("done_open") and not st.get("owned_tabs"):
                 st["recapture"] = True
+                state.save(path, st)
                 return "attention", "存在无法核验归属的已完成页面，需重读课程表"
             titles = [flow._norm(c.get("title", "")) for c in st["courses"]]
             titles_mismatch = len(titles) != len(rows) or Counter(titles) != Counter(

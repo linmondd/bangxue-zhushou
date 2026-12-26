@@ -90,19 +90,20 @@ def bangxue_capture(workshop: str, state: str = DEFAULT_STATE, concurrency: int 
 @mcp.tool()
 def bangxue_status(state: str = DEFAULT_STATE, live: bool = False) -> str:
     """读取单班进度，可选核验当前在播课程。"""
-    st = stmod.load(state)
-    lines = [f"课表共 {len(st['courses'])} 门，已确认 {len(set(st.get('done', [])))} 门，"
-             f"在播 {len(st.get('active', []))} 门，未映射 {sum(not c.get('cid') for c in st['courses'])} 门"]
-    if st.get("paused_reason") or st.get("attention_reason"):
-        lines.append(str(st.get("paused_reason") or st.get("attention_reason")))
-    if live:
-        def inspect():
+    def inspect():
+        st = stmod.load(state)
+        lines = [f"课表共 {len(st['courses'])} 门，已确认 {len(set(st.get('done', [])))} 门，"
+                 f"在播 {len(st.get('active', []))} 门，未映射 {sum(not c.get('cid') for c in st['courses'])} 门"]
+        if st.get("paused_reason") or st.get("attention_reason"):
+            lines.append(str(st.get("paused_reason") or st.get("attention_reason")))
+        if live:
             for cid in st.get("active", []):
                 info = flow.check(_browser(), cid, st["workshop"])
                 yield_text = info.get("prog") or info.get("reason") or info.get("stage") or "待确认"
                 lines.append(f"{cid} · {yield_text}")
-        _worker.submit(inspect).result()
-    return "\n".join(lines)
+        return "\n".join(lines)
+
+    return _worker.submit(inspect).result()
 
 
 @mcp.tool()

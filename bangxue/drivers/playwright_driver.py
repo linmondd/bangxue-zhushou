@@ -34,6 +34,41 @@ def installed_windows_chrome():
     return None
 
 
+def _wait_exit(process, timeout):
+    try:
+        process.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return False
+    except Exception:
+        pass
+    try:
+        return process.poll() is not None
+    except Exception:
+        return True
+
+
+def _stop_process(process, first_wait=10.0):
+    """Reap a spawned browser process: bounded wait, then terminate, then kill."""
+    if process is None:
+        return
+    if first_wait and first_wait > 0 and _wait_exit(process, first_wait):
+        return
+    try:
+        process.terminate()
+    except Exception:
+        pass
+    if _wait_exit(process, 5.0):
+        return
+    try:
+        process.kill()
+    except Exception:
+        pass
+    try:
+        process.wait(timeout=5.0)
+    except Exception:
+        pass
+
+
 class PlaywrightDriver(Driver):
     name = "playwright"
 
@@ -80,18 +115,34 @@ class PlaywrightDriver(Driver):
         profile.mkdir(parents=True, exist_ok=True)
         port_file = profile / "DevToolsActivePort"
 
+        last_error = ["未开始连接"]
+
         def connect():
             try:
-                port, path = port_file.read_text(encoding="ascii").splitlines()[:2]
+                lines = port_file.read_text(encoding="ascii").splitlines()
+                if len(lines) < 2:
+                    last_error[0] = f"DevToolsActivePort 行数不足（{len(lines)} 行）"
+                    return False
+                port, path = lines[0].strip(), lines[1].strip()
                 if not port.isdecimal() or not path.startswith("/devtools/browser/"):
+                    last_error[0] = f"DevToolsActivePort 内容无效：port={port!r}, path={path!r}"
                     return False
                 endpoint = f"ws://127.0.0.1:{port}{path}"
-                self._browser = self._pw.chromium.connect_over_cdp(endpoint, timeout=1500)
-                self._context = self._browser.contexts[0]
+                browser = self._pw.chromium.connect_over_cdp(endpoint, timeout=1500)
+                self._browser = browser
+                try:
+                    self._context = browser.contexts[0]
+                except Exception:
+                    try:
+                        browser.close()
+                    except Exception:
+                        pass
+                    self._browser = None
+                    raise
+                last_error[0] = ""
                 return True
-            except (OSError, ValueError):
-                return False
-            except Exception:
+            except Exception as exc:
+                last_error[0] = f"{type(exc).__name__}: {str(exc)[:200]}"
                 return False
 
         if connect():
@@ -119,9 +170,15 @@ class PlaywrightDriver(Driver):
                     self._startup_tab = page
                 return
             if self._process.poll() is not None:
+                last_error[0] = f"浏览器进程提前退出（退出码 {self._process.returncode}）；{last_error[0]}"
                 break
             time.sleep(.1)
-        raise RuntimeError("无法连接专用 Chromium 配置，请核对该配置是否已被其他浏览器占用")
+        detail = last_error[0] or "20 秒内未完成连接"
+        proc, self._process = self._process, None
+        self._context = None
+        self._browser = None
+        _stop_process(proc, first_wait=0)
+        raise RuntimeError(f"无法连接专用 Chromium 配置（{detail}），请核对该配置是否已被其他浏览器占用")
 
     def _chromium_installed(self):
         if self.executable_path is not None:
@@ -186,7 +243,10 @@ class PlaywrightDriver(Driver):
             page.goto(url, wait_until="domcontentloaded")
         except Exception:
             if created:
-                page.close()
+                try:
+                    page.close()
+                except Exception:
+                    pass
             raise
         self._current_page = page
         tab = self._tab(page)
@@ -295,29 +355,59 @@ class PlaywrightDriver(Driver):
             pass
 
     def shutdown(self):
-        """断开 CDP；专用窗口里用户新开的页面可继续使用。"""
+        """回收本驱动资源。
+
+        - `profile_dir` 专用浏览器模式：关闭本驱动登记的自有标签和启动空白页，随后关闭
+          整个专用浏览器进程（包括用户在该专用窗口中手动打开的页面）。专用浏览器由本驱动
+          拉起，必须回收整棵进程树以释放配置目录锁与缓存句柄，避免残留后台进程。
+        - CDP 连接模式（未设 `profile_dir`）：只断开调试连接，不关闭用户的 Chrome。
+
+        每个清理步骤都有独立异常保护，单项失败不会中断后续步骤和子进程回收。
+        """
+        proc, self._process = self._process, None
         try:
-            if self.profile_dir and self._context is not None:
-                self.close_all()
-                if self._startup_tab is not None:
-                    page = self._startup_tab
-                    if not page.is_closed() and page.url == "about:blank":
-                        page.close()
-                # Browser.close terminates the dedicated Chromium tree, including
-                # Windows utility children that retain cache files after tab close.
-                self._browser.close()
+            if self.profile_dir:
+                try:
+                    if self._context is not None:
+                        self.close_all()
+                except Exception:
+                    pass
+                try:
+                    if self._startup_tab is not None:
+                        page = self._startup_tab
+                        if not page.is_closed() and page.url == "about:blank":
+                            page.close()
+                except Exception:
+                    pass
+                try:
+                    if self._browser is not None:
+                        session = self._browser.new_browser_cdp_session()
+                        try:
+                            session.send("Browser.close")
+                        finally:
+                            try:
+                                session.detach()
+                            except Exception:
+                                pass
+                except Exception:
+                    pass
+                try:
+                    if self._browser is not None:
+                        self._browser.close()
+                except Exception:
+                    pass
         finally:
-            if self._pw is not None:
-                self._pw.stop()
+            try:
+                if self._pw is not None:
+                    self._pw.stop()
+            except Exception:
+                pass
             self._pw = self._context = self._browser = self._current_page = None
-            self._target_ids.clear()
-            self._owned_urls.clear()
-            self._owned_pages.clear()
+            for reset in (self._target_ids.clear, self._owned_urls.clear,
+                          self._owned_pages.clear):
+                try:
+                    reset()
+                except Exception:
+                    pass
             self._startup_tab = None
-            if self._process is not None:
-                if self._process.poll() is None:
-                    try:
-                        self._process.wait(timeout=10)
-                    except subprocess.TimeoutExpired:
-                        pass
-                self._process = None
+            _stop_process(proc, first_wait=10.0)
