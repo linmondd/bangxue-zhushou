@@ -206,6 +206,91 @@ class InstallerAndDocsTests(unittest.TestCase):
             proc = subprocess.run([bash, "-n", str(ROOT / "install.sh")], capture_output=True, text=True)
             self.assertEqual(0, proc.returncode, proc.stderr)
 
+    def test_install_sh_real_bash_control_flow(self):
+        bash = shutil.which("bash")
+        if not bash:
+            self.skipTest("需要 bash 执行 install.sh 控制流测试")
+
+        def to_posix(p):
+            out = subprocess.run(
+                [bash, "-c", 'cygpath -u "$1" 2>/dev/null || printf "%s" "$1"', "_", str(p)],
+                capture_output=True, text=True, check=True,
+            ).stdout.strip()
+            return out
+
+        def write_lf(path, content):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content.encode("utf-8"))
+            path.chmod(0o755)
+
+        build_dir = ROOT / "build"
+        build_dir.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True, dir=str(build_dir)) as tmp:
+            root = Path(tmp).resolve()
+            real_python = to_posix(sys.executable)
+            wrapper = (
+                "#!/usr/bin/env bash\n"
+                "set -euo pipefail\n"
+                'if [ "${1:-}" = "-m" ] && [ "${2:-}" = "pip" ]; then exit 0; fi\n'
+                'if [ "${1:-}" = "-m" ] && [ "${2:-}" = "playwright" ]; then\n'
+                '  printf "%s\\n" "playwright $*" >> "$FAKE_CALLS_LOG"\n'
+                "  exit 0\n"
+                "fi\n"
+                'exec "$REAL_PYTHON" "$@"\n'
+            )
+            fake_bin = root / "fakebin"
+            write_lf(fake_bin / "google-chrome", "#!/usr/bin/env bash\nexit 0\n")
+            install_script = to_posix(ROOT / "install.sh")
+
+            def run_case(label, script_args, prepend_fake_chrome, bin_already_in_path, lc_all):
+                case_base = root / f"{label} home"
+                case_bin = root / f"{label} bin"
+                calls_log = root / f"{label}-calls.log"
+                browsers_path = root / f"{label}-pw-browsers"
+                write_lf(case_base / "venv" / "bin" / "python", wrapper)
+                write_lf(case_base / "venv" / "bin" / "bangxue", "#!/usr/bin/env bash\necho SHIM_BANGXUE_OK\n")
+                write_lf(case_base / "venv" / "bin" / "bangxue-mcp", "#!/usr/bin/env bash\necho SHIM_MCP_OK\n")
+                env = dict(os.environ)
+                env.update({
+                    "MSYS": "winsymlinks:copy",
+                    "BANGXUE_HOME": to_posix(case_base),
+                    "BANGXUE_BIN_DIR": to_posix(case_bin),
+                    "PLAYWRIGHT_BROWSERS_PATH": to_posix(browsers_path),
+                    "REAL_PYTHON": real_python,
+                    "FAKE_CALLS_LOG": to_posix(calls_log),
+                    "PYTHON": real_python,
+                    "LC_ALL": lc_all,
+                })
+                prefix_parts = []
+                if prepend_fake_chrome:
+                    prefix_parts.append(to_posix(fake_bin))
+                if bin_already_in_path:
+                    prefix_parts.append(env["BANGXUE_BIN_DIR"])
+                prefix = ":".join(prefix_parts)
+                argv = [bash, "-c", 'export PATH="$1:$PATH"; shift; exec bash "$@"',
+                        "_", prefix or "/nonexistent-prefix", install_script, *script_args]
+                proc = subprocess.run(argv, env=env, cwd=str(root), capture_output=True, text=True, timeout=60)
+                self.assertEqual(0, proc.returncode, f"{label} failed:\nstdout={proc.stdout}\nstderr={proc.stderr}")
+                calls = calls_log.read_text(encoding="utf-8") if calls_log.is_file() else ""
+                return proc.stdout, calls
+
+            for lc_all in ("C.UTF-8", "C"):
+                with self.subTest(lc_all=lc_all, mode="auto_chrome"):
+                    out_auto, calls_auto = run_case(
+                        f"auto_{lc_all.replace('.', '_')}", ["--mcp"],
+                        prepend_fake_chrome=True, bin_already_in_path=False, lc_all=lc_all)
+                    self.assertIn("跳过 Playwright Chromium 下载", out_auto)
+                    self.assertNotIn("unbound variable", out_auto + calls_auto)
+                    self.assertNotIn("playwright install", calls_auto)
+                    self.assertIn("不在 PATH", out_auto)
+                    self.assertIn("export PATH=", out_auto)
+                    self.assertIn("重启终端", out_auto)
+
+            out_force, calls_force = run_case("force_dl", ["--mcp", "--download-chromium"],
+                                              prepend_fake_chrome=True, bin_already_in_path=True, lc_all="C")
+            self.assertIn("playwright install chromium", calls_force)
+            self.assertNotIn("当前不在 PATH", out_force)
+
     def test_powershell_not_creating_dunder_main_dir(self):
         ps = shutil.which("powershell") or shutil.which("pwsh")
         if not ps or os.name != "nt":

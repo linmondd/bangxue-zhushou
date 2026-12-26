@@ -13,7 +13,7 @@
 - 播放器探测改为策略链：优先标准 HTML5 `<video>`，Vue 2 `__vue__`/`$children` 降为兜底适配器；倍速设置优先可见菜单并回读标签与速率，纯 HTML5 页面无倍速菜单时使用标准 `playbackRate` 设置并回读，标签存在但不一致时仍判 `rate_mismatch`。
 - 桌面启动器增加顶层异常捕获：完整堆栈写入用户数据目录 `logs/crash.log`（默认 `~/.bangxue/logs/crash.log`），Windows 用 `MessageBoxW`、macOS 用 `osascript` 原生弹窗提示原因与日志路径并返回非零退出码；`verify_installed_chrome` 改用公共 `shutdown()`/公共属性并核对 `executable_path` 文件存在。
 - 补齐 macOS 系统 Chrome 探测（`/Applications/Google Chrome.app/...` 等），`BrowserBackend` 在 Windows 与 macOS 均优先复用系统 Chrome；`install.sh` 检测到系统 Chrome 默认跳过 Chromium 下载（新增 `--download-chromium` 开关），自检改用临时目录清理。
-- `install.ps1` 自检改用显式临时目录并在 `finally` 清理，不再在工作目录产生 `__main__` 目录；`install.ps1` 与 `install.sh` 末尾增加 `PATH` 检查及可执行的一行添加命令和重启终端提示。
+- `install.ps1` 自检改用显式临时目录并在 `finally` 清理，不再在工作目录产生 `__main__` 目录；`install.ps1` 与 `install.sh` 末尾增加 `PATH` 检查及可执行的一行添加命令和重启终端提示；`install.sh` 中 `chrome_bin` 使用 `${chrome_bin}` 花括号界定（修复紧贴全角括号时在 `set -u` / C locale 下被并入变量名导致 `unbound variable` 的问题），并补充真实 Bash 控制流行为测试。
 - `build_desktop.py` 构建前清理 `OUT` 与 `delivery/` 旧压缩产物，Windows 包名按架构动态命名 `Bangxue-Windows-{arch}.zip`（x64 / ARM64），修正 Linux `.tar.gz` docstring 说明；`smoke_desktop.py` 同步动态架构包名并隔离测试数据目录。
 - 入口收敛与文档单一事实源：`SKILL.md` 明确为唯一核心规则源并主推 `bangxue agent` / MCP `bangxue_agent`；CLI `--help` 增加命令分组，`capture`/`run`/`monitor`/`watch` 等标注为高级/排障命令；充实 `impl-workbuddy.md`（MCP JSON 配置、`bangxue_agent` 操作表、`bangxue doctor` 正常输出与异常核对）；`README.md`、`新手使用说明.md` 增加豆包桌面端「本地电脑」模式前置检查、macOS Gatekeeper 与 Windows SmartScreen 首次放行说明。
 - Python 最低版本统一收口为 `>=3.10`（`pyproject.toml`、`install.ps1`、`install.sh`、文档一致），版本号升至 `0.4.0`；保持核心 `dependencies = []`（新增 `-S` 无 site-packages 核心导入测试证明零强制第三方依赖）。

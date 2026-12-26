@@ -49,7 +49,7 @@ if [ "$force_chromium" -eq 1 ]; then
   echo "按 --download-chromium 指定，安装 Playwright Chromium…"
   "$venv/bin/python" -m playwright install chromium
 elif chrome_bin="$(find_system_chrome)"; then
-  echo "检测到系统 Google Chrome（$chrome_bin），跳过 Playwright Chromium 下载；如需独立 Chromium 可传 --download-chromium。"
+  echo "检测到系统 Google Chrome（${chrome_bin}），跳过 Playwright Chromium 下载；如需独立 Chromium 可传 --download-chromium。"
 else
   chrome_bin=""
   echo "未检测到系统 Google Chrome，安装 Playwright Chromium…"
