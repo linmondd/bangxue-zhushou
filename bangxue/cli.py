@@ -14,18 +14,45 @@ def _wid(s):
     return m.group(1)
 
 
-def _watchdog(seconds):
-    """整轮硬超时：卡在某个标签时强制退出，释放进程锁，下一轮可接管。"""
-    if not seconds or seconds <= 0:
-        return
+def _watchdog(seconds, *paths, grace=8.0):
+    """整轮超时先写 .pause 请求优雅暂停，宽限期内由 finally 收尾，期满仍未退出才兜底强退。
 
-    def _kill():
-        time.sleep(seconds)
-        print(f"⏱ 本轮超过 {seconds} 秒，强制结束；下轮巡检会接管已开页面", flush=True)
+    返回 threading.Event；正常结束时调用方 set() 可撤销看门狗。
+    """
+    import threading
+    finished = threading.Event()
+    if not seconds or seconds <= 0:
+        return finished
+    grace = max(0.0, float(grace))
+    targets = tuple(os.fspath(p) for p in paths if p) or ("bangxue_watchdog",)
+
+    def _expire():
+        if finished.wait(seconds):
+            return
+        for target in targets:
+            try:
+                stmod.request_pause(target)
+            except Exception as exc:
+                print(f"写入暂停标记失败（{target}）：{exc}", flush=True)
+        print(f"⏱ 本轮超过 {seconds} 秒，已写入 .pause 暂停标记，等待最多 {grace:g} 秒清理收尾…", flush=True)
+        if finished.wait(grace):
+            return
+        print(f"收尾宽限期满仍未退出，强制结束进程（退出码 3）；请检查残留浏览器进程", file=sys.stderr, flush=True)
         os._exit(3)
 
-    import threading
-    threading.Thread(target=_kill, daemon=True).start()
+    thread = threading.Thread(target=_expire, name="bangxue-watchdog", daemon=True)
+    thread.start()
+    finished.thread = thread
+    return finished
+
+
+def _shutdown_driver(driver):
+    shutdown = getattr(driver, "shutdown", None)
+    if callable(shutdown):
+        try:
+            shutdown()
+        except Exception:
+            pass
 
 
 def _open_state(path):
@@ -150,11 +177,15 @@ def cmd_audit(args):
 
 def cmd_run(args):
     d = get_driver(args.driver, zoom=args.zoom, profile_dir=args.profile)
-    _watchdog(args.max_seconds)
-    if args.loop:
-        return runner.run_loop(d, args.scope, args.state_dir, args.concurrency, args.interval)
-    else:
-        return runner.run_cycle(d, args.scope, args.state_dir, args.concurrency)
+    cancel = _watchdog(args.max_seconds, os.path.join(args.state_dir, "_scope_state.json"))
+    try:
+        if args.loop:
+            return runner.run_loop(d, args.scope, args.state_dir, args.concurrency, args.interval)
+        else:
+            return runner.run_cycle(d, args.scope, args.state_dir, args.concurrency)
+    finally:
+        cancel.set()
+        _shutdown_driver(d)
 
 
 def cmd_status(args):
@@ -210,10 +241,14 @@ def cmd_status(args):
 
 def cmd_monitor(args):
     d = get_driver(args.driver, zoom=args.zoom, profile_dir=args.profile)
-    _watchdog(args.max_seconds)
-    if args.loop:
-        return monitor.run_loop(d, args.state, args.interval)
-    return monitor.run_one(d, args.state)
+    cancel = _watchdog(args.max_seconds, args.state)
+    try:
+        if args.loop:
+            return monitor.run_loop(d, args.state, args.interval)
+        return monitor.run_one(d, args.state)
+    finally:
+        cancel.set()
+        _shutdown_driver(d)
 
 
 def positive_int(value):
@@ -227,26 +262,42 @@ def cmd_watch(args):
     """常驻看门狗：每 N 秒巡检所有有在播页的班，只动工具自己记录的标签。"""
     d = get_driver(args.driver, zoom=args.zoom, profile_dir=args.profile)
     print(f"看门狗启动：每 {args.interval} 秒巡检 {args.state_dir}（只动工具记录的标签）")
-    while True:
-        for fn in sorted(os.listdir(args.state_dir)):
-            if not fn.endswith(".json") or fn.startswith("_"):
-                continue
-            p = os.path.join(args.state_dir, fn)
-            try:
-                st = stmod.load(p)
-            except Exception:
-                continue
-            if not st.get("active"):
-                continue
-            try:
-                monitor.run_one(d, p, log=print)
-            except Exception as e:
-                print(f"看门狗巡检失败 {fn[:8]}：{e}")
-        time.sleep(args.interval)
+    try:
+        while True:
+            for fn in sorted(os.listdir(args.state_dir)):
+                if not fn.endswith(".json") or fn.startswith("_"):
+                    continue
+                p = os.path.join(args.state_dir, fn)
+                try:
+                    st = stmod.load(p)
+                except Exception:
+                    continue
+                if not st.get("active"):
+                    continue
+                try:
+                    monitor.run_one(d, p, log=print)
+                except Exception as e:
+                    print(f"看门狗巡检失败 {fn[:8]}：{e}")
+            time.sleep(args.interval)
+    finally:
+        _shutdown_driver(d)
+
+
+_CLI_EPILOG = """命令分组:
+  主推入口（对用户和 Agent 唯一推荐，统一走面板状态机）:
+    panel、agent（MCP 对应 bangxue_agent），以及准备命令 site、login、doctor
+  高级 / 排障命令（直接读写单班或范围状态文件，不与面板任务混用同一范围）:
+    capture、start、scope、run、monitor、watch、audit、status、stop、resume
+"""
 
 
 def build_parser():
-    p = argparse.ArgumentParser(prog="bangxue", description="帮学助手 CLI")
+    p = argparse.ArgumentParser(
+        prog="bangxue",
+        description="帮学助手 CLI。主推 bangxue agent / 面板（MCP 用 bangxue_agent）；其余底层命令见高级/排障分组。",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=_CLI_EPILOG,
+    )
     p.add_argument("--driver", default="auto", choices=["auto", "webbridge", "playwright"],
                    help="浏览器驱动（默认自动）")
     p.add_argument("--zoom", type=positive_int, default=100,
@@ -256,7 +307,7 @@ def build_parser():
     sub = p.add_subparsers(dest="cmd", required=True)
 
     from . import panel_client
-    panel_cli = sub.add_parser("panel", help="打开本机图形控制面板")
+    panel_cli = sub.add_parser("panel", help="主推：打开本机图形控制面板（统一任务状态机）")
     panel_cli.add_argument("--background", action="store_true", help="在后台运行，不自动打开面板标签")
     panel_cli.set_defaults(fn=cmd_panel)
     panel_client.add_parser(sub)
@@ -265,13 +316,13 @@ def build_parser():
     config.add_argument("--url", required=True)
     config.set_defaults(fn=lambda args: print("本机学习平台已设置为 " + site_config.save(args.url)))
 
-    c = sub.add_parser("capture", help="提取课程表并生成状态文件")
+    c = sub.add_parser("capture", help="高级/排障：提取课程表并生成独立状态文件")
     c.add_argument("--workshop", required=True, help="专题班链接或 workshopId")
     c.add_argument("--state", default="bangxue_state.json")
     c.add_argument("--concurrency", type=positive_int, default=5)
     c.set_defaults(fn=cmd_capture)
 
-    s = sub.add_parser("start", help="起播指定数量课程")
+    s = sub.add_parser("start", help="高级/排障：对单班状态文件直接起播指定数量课程")
     s.add_argument("--state", default="bangxue_state.json")
     s.add_argument("--concurrency", type=positive_int, default=5)
     s.set_defaults(fn=cmd_start)
@@ -283,7 +334,7 @@ def build_parser():
     t.add_argument("--live", action="store_true", help="实时读取在播状态")
     t.set_defaults(fn=cmd_status)
 
-    scp = sub.add_parser("scope", help="从资源库自动生成范围文件")
+    scp = sub.add_parser("scope", help="高级/排障：从资源库生成范围文件（日常用 agent discover）")
     scp.add_argument("--tab", default=None, help="资源库里的栏目名（默认当前栏目）")
     scp.add_argument("--out", default="bangxue_scope.json")
     scp.set_defaults(fn=cmd_scope)
@@ -313,7 +364,7 @@ def build_parser():
     dc = sub.add_parser("doctor", help="环境自检：Python/驱动/登录状态")
     dc.set_defaults(fn=cmd_doctor)
 
-    r = sub.add_parser("run", help="按班级范围自动续班（刷完一个自动找下一个）")
+    r = sub.add_parser("run", help="高级/排障：按范围文件直接巡检（日常用 agent start）")
     r.add_argument("--scope", default="bangxue_scope.json", help="范围文件（班级列表）")
     r.add_argument("--state-dir", default="bangxue_classes", help="各班状态文件目录")
     r.add_argument("--concurrency", type=positive_int, default=5)
@@ -325,16 +376,16 @@ def build_parser():
     r.add_argument("--max-seconds", type=positive_int, default=1200, help="单轮硬超时秒数")
     r.set_defaults(fn=cmd_run)
 
-    m = sub.add_parser("monitor", help="跑一轮巡检（可 --loop）")
+    m = sub.add_parser("monitor", help="高级/排障：对单班状态文件跑巡检（可 --loop）")
     m.add_argument("--state", default="bangxue_state.json")
     m.add_argument("--loop", action="store_true")
     m.add_argument("--interval", type=positive_int, default=1, help="循环间隔分钟")
     m.add_argument("--max-seconds", type=positive_int, default=900, help="单轮硬超时秒数")
     m.set_defaults(fn=cmd_monitor)
 
-    w = sub.add_parser("watch", help="常驻看门狗：每 N 秒巡检所有在播班")
+    w = sub.add_parser("watch", help="高级/排障：常驻看门狗，每 N 秒巡检所有在播班")
     w.add_argument("--state-dir", default="bangxue_classes")
-    w.add_argument("--interval", type=int, default=60, help="巡检间隔秒数")
+    w.add_argument("--interval", type=positive_int, default=60, help="巡检间隔秒数（须大于零）")
     w.set_defaults(fn=cmd_watch)
     return p
 

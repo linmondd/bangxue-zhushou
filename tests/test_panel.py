@@ -185,9 +185,14 @@ class PanelTest(unittest.TestCase):
         except ImportError:
             self.skipTest("Playwright 未安装")
         with sync_playwright() as pw:
+            launch_kwargs = {"headless": True}
             if not Path(pw.chromium.executable_path).exists():
-                self.skipTest("Chromium 未安装")
-            browser = pw.chromium.launch(headless=True)
+                from bangxue.drivers.playwright_driver import installed_system_chrome
+                chrome = installed_system_chrome()
+                if not chrome:
+                    self.skipTest("Chromium 与系统 Chrome 均未安装")
+                launch_kwargs["executable_path"] = str(chrome)
+            browser = pw.chromium.launch(**launch_kwargs)
             try:
                 page = browser.new_page(viewport={"width":1152,"height":850})
                 page.set_default_timeout(10000)

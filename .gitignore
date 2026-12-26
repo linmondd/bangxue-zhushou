@@ -12,3 +12,10 @@ venv/
 *.log
 .DS_Store
 Thumbs.db
+.bangxue/
+bangxue_classes/
+bangxue_state*.json
+_scope_state.json
+_heartbeat.json
+cookies.json
+storage_state.json

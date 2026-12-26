@@ -71,7 +71,7 @@ def _watch(key, fn, args, interval_min):
 @mcp.tool()
 def bangxue_agent(operation: str, url: str = "", tab: str = "", ids: list[str] | None = None,
                   all_classes: bool = False, concurrency: int = 1) -> dict:
-    """操作正在运行的本机面板。prepare 准备环境，discover 查栏目或班级，start 按已授权的编号或全栏目启动，status/pause/resume/retry 管理当前任务。"""
+    """主推入口：操作正在运行的本机面板状态机。prepare 准备环境，discover 查栏目或班级，start 按已授权的编号或全栏目启动，status/pause/resume/retry 管理当前任务。其余 bangxue_* 单班/范围工具为高级排障接口。"""
     from .panel_client import run
     return run(operation, url=url or None, tab=tab or None, ids=ids,
                all_classes=all_classes, concurrency=concurrency)
@@ -90,19 +90,20 @@ def bangxue_capture(workshop: str, state: str = DEFAULT_STATE, concurrency: int 
 @mcp.tool()
 def bangxue_status(state: str = DEFAULT_STATE, live: bool = False) -> str:
     """读取单班进度，可选核验当前在播课程。"""
-    st = stmod.load(state)
-    lines = [f"课表共 {len(st['courses'])} 门，已确认 {len(set(st.get('done', [])))} 门，"
-             f"在播 {len(st.get('active', []))} 门，未映射 {sum(not c.get('cid') for c in st['courses'])} 门"]
-    if st.get("paused_reason") or st.get("attention_reason"):
-        lines.append(str(st.get("paused_reason") or st.get("attention_reason")))
-    if live:
-        def inspect():
+    def inspect():
+        st = stmod.load(state)
+        lines = [f"课表共 {len(st['courses'])} 门，已确认 {len(set(st.get('done', [])))} 门，"
+                 f"在播 {len(st.get('active', []))} 门，未映射 {sum(not c.get('cid') for c in st['courses'])} 门"]
+        if st.get("paused_reason") or st.get("attention_reason"):
+            lines.append(str(st.get("paused_reason") or st.get("attention_reason")))
+        if live:
             for cid in st.get("active", []):
                 info = flow.check(_browser(), cid, st["workshop"])
                 yield_text = info.get("prog") or info.get("reason") or info.get("stage") or "待确认"
                 lines.append(f"{cid} · {yield_text}")
-        _worker.submit(inspect).result()
-    return "\n".join(lines)
+        return "\n".join(lines)
+
+    return _worker.submit(inspect).result()
 
 
 @mcp.tool()

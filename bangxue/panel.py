@@ -20,7 +20,11 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 from . import flow, runner, state, site_config
-from .drivers.playwright_driver import PlaywrightDriver, installed_windows_chrome
+from .drivers.playwright_driver import PlaywrightDriver, installed_windows_chrome, installed_system_chrome
+
+
+def _system_chrome():
+    return installed_windows_chrome() or installed_system_chrome()
 
 
 def read(path, default):
@@ -39,12 +43,12 @@ class BrowserBackend:
     def browser(self):
         if self.driver is None:
             self.driver = PlaywrightDriver(profile_dir=self.profile,
-                                           executable_path=installed_windows_chrome())
+                                           executable_path=_system_chrome())
         return self.driver
 
     def setup(self):
         installed = importlib.util.find_spec("playwright") is not None
-        chrome = installed_windows_chrome()
+        chrome = _system_chrome()
         # A dependency probe creates a temporary Playwright runtime. Keep it
         # separate from the live sync runtime held by the browser worker.
         with ThreadPoolExecutor(max_workers=1) as pool:
@@ -60,7 +64,7 @@ class BrowserBackend:
                 raise RuntimeError("安装包缺少 Playwright，请重新运行帮学助手安装程序。")
             subprocess.run([sys.executable, "-m", "pip", "install", "playwright>=1.40"],
                            check=True, timeout=600)
-        if installed_windows_chrome() is None:
+        if _system_chrome() is None:
             install_browser()
 
     def close(self):

@@ -8,8 +8,20 @@ class Tab:
         return f"Tab({self.id}, {self.url[-40:]})"
 
 class Driver:
-    """浏览器驱动接口。"""
+    """浏览器驱动公共契约。
+
+    约定摘要：
+    - `use(tab, retries=None)` 返回布尔值；`zoom` 为 100 或 falsy 时把页面缩放重置为 `""`。
+    - `eval(js)` 执行失败返回 `{"error": ...}`，不向流程层抛普通求值异常。
+    - `hover(x, y)` 成功返回 `True`，失败返回 `False`（统一不抛异常）。
+    - `opened_by` / `verify_record` / `close` 未核实来源时返回 `False`，绝不猜测。
+    - `shutdown()` 回收驱动资源；不持有浏览器进程的驱动实现无害 no-op。
+    """
     name = "base"
+
+    def __init__(self):
+        self._owned_urls = {}
+        self._active_url = ""
 
     def available(self):
         """当前环境是否可用（依赖是否装好、服务是否在线）。"""
@@ -23,8 +35,20 @@ class Driver:
         """打开 URL，返回 Tab。"""
         raise NotImplementedError
 
-    def use(self, tab):
+    def use(self, tab, retries=None):
         """把 tab 设为当前操作目标，返回是否成功（失败不猜）。"""
+        raise NotImplementedError
+
+    def opened_by(self, tab, parent):
+        """判断 tab 是否由 parent 本次点击打开。"""
+        raise NotImplementedError
+
+    def verify_record(self, tab, record):
+        """核对标签与创建凭据记录是否一致（支持重连后的归属核验）。"""
+        raise NotImplementedError
+
+    def shutdown(self):
+        """释放驱动资源；无独立资源的驱动执行无害 no-op。"""
         raise NotImplementedError
 
     def current_url(self):
@@ -38,7 +62,7 @@ class Driver:
         raise NotImplementedError
 
     def hover(self, x, y):
-        """移动鼠标（唤出播放器控制栏），不点击。"""
+        """移动鼠标（唤出播放器控制栏），不点击；成功 True，失败 False，不抛异常。"""
         raise NotImplementedError
 
     def owns(self, tab):
@@ -74,14 +98,20 @@ class Driver:
 
     def close_all(self):
         """只关闭本实例记录的页；保留地址已变或来源未知的页。"""
-        tabs = self.list_tabs()
+        try:
+            tabs = self.list_tabs()
+        except Exception:
+            return False
         if tabs is None:
             return False
         live = {tab.id: tab for tab in tabs}
         ok = True
         for key, url in list(self._owned_urls.items()):
-            if key not in live:
-                self._owned_urls.pop(key, None)
-            elif live[key].url != url or not self.close(live[key]):
+            try:
+                if key not in live:
+                    self._owned_urls.pop(key, None)
+                elif live[key].url != url or not self.close(live[key]):
+                    ok = False
+            except Exception:
                 ok = False
         return ok

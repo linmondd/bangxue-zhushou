@@ -2,10 +2,61 @@
 1) connect_over_cdp：连接已开调试端口的 Chrome（需 --remote-debugging-port=9222）
 2) persistent：使用专用用户目录启动 Chromium（适合非技术用户，只需登录一次）
 """
-import os, subprocess, sys, time, uuid
+import os, shutil, subprocess, sys, threading, time, uuid
 from pathlib import Path
 from weakref import WeakKeyDictionary
 from .base import Driver, Tab
+
+
+_CHROMIUM_EXE_CACHE = {}
+_CHROMIUM_CACHE_LOCK = threading.Lock()
+
+
+def installed_macos_chrome():
+    if sys.platform != "darwin":
+        return None
+    candidates = [
+        Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
+        Path.home() / "Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    ]
+    for path in candidates:
+        if path.is_file():
+            return path
+    found = shutil.which("google-chrome")
+    return Path(found) if found else None
+
+
+def installed_system_chrome():
+    """Return a system Google Chrome executable across Windows, macOS and Linux, if present."""
+    if sys.platform == "win32":
+        return installed_windows_chrome()
+    if sys.platform == "darwin":
+        return installed_macos_chrome()
+    for name in ("google-chrome", "google-chrome-stable"):
+        found = shutil.which(name)
+        if found and Path(found).is_file():
+            return Path(found)
+    for candidate in (Path("/usr/bin/google-chrome"), Path("/opt/google/chrome/chrome")):
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _playwright_chromium_executable():
+    """Resolve bundled Chromium path once per PLAYWRIGHT_BROWSERS_PATH and cache the path string."""
+    key = os.environ.get("PLAYWRIGHT_BROWSERS_PATH", "")
+    with _CHROMIUM_CACHE_LOCK:
+        if key in _CHROMIUM_EXE_CACHE:
+            return _CHROMIUM_EXE_CACHE[key]
+    from playwright.sync_api import sync_playwright
+    pw = sync_playwright().start()
+    try:
+        exe = pw.chromium.executable_path
+    finally:
+        pw.stop()
+    with _CHROMIUM_CACHE_LOCK:
+        _CHROMIUM_EXE_CACHE[key] = exe
+    return exe
 
 
 def installed_windows_chrome():
@@ -34,24 +85,60 @@ def installed_windows_chrome():
     return None
 
 
+def _wait_exit(process, timeout):
+    try:
+        process.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return False
+    except Exception:
+        pass
+    try:
+        return process.poll() is not None
+    except Exception:
+        return True
+
+
+def _stop_process(process, first_wait=10.0):
+    """Reap a spawned browser process: bounded wait, then terminate, then kill."""
+    if process is None:
+        return
+    if first_wait and first_wait > 0 and _wait_exit(process, first_wait):
+        return
+    try:
+        process.terminate()
+    except Exception:
+        pass
+    if _wait_exit(process, 5.0):
+        return
+    try:
+        process.kill()
+    except Exception:
+        pass
+    try:
+        process.wait(timeout=5.0)
+    except Exception:
+        pass
+
+
 class PlaywrightDriver(Driver):
     name = "playwright"
 
     def __init__(self, cdp_url="http://127.0.0.1:9222", profile_dir=None, headless=False, zoom=100,
-                 executable_path=None):
+                 executable_path=None, timeout=None):
+        super().__init__()
         self.cdp_url = cdp_url
         self.profile_dir = profile_dir
         self.headless = headless
         self.zoom = zoom
         self.executable_path = executable_path
+        self.timeout = timeout
+        self._timeout_ms = int(timeout * 1000) if timeout else None
         self._pw = None
         self._browser = None
         self._context = None
         self._current_page = None
         self._target_ids = WeakKeyDictionary()
-        self._owned_urls = {}
         self._owned_pages = {}
-        self._active_url = ""
         self._startup_tab = None
         self._process = None
 
@@ -67,8 +154,14 @@ class PlaywrightDriver(Driver):
             if self.profile_dir:
                 self._connect_profile()
             else:
-                self._browser = self._pw.chromium.connect_over_cdp(self.cdp_url)
+                kwargs = {"timeout": self._timeout_ms} if self._timeout_ms else {}
+                self._browser = self._pw.chromium.connect_over_cdp(self.cdp_url, **kwargs)
                 self._context = self._browser.contexts[0]
+            if self._timeout_ms and self._context is not None:
+                try:
+                    self._context.set_default_timeout(self._timeout_ms)
+                except Exception:
+                    pass
         except Exception:
             self.shutdown()
             raise
@@ -80,25 +173,43 @@ class PlaywrightDriver(Driver):
         profile.mkdir(parents=True, exist_ok=True)
         port_file = profile / "DevToolsActivePort"
 
+        last_error = ["未开始连接"]
+
         def connect():
             try:
-                port, path = port_file.read_text(encoding="ascii").splitlines()[:2]
+                lines = port_file.read_text(encoding="ascii").splitlines()
+                if len(lines) < 2:
+                    last_error[0] = f"DevToolsActivePort 行数不足（{len(lines)} 行）"
+                    return False
+                port, path = lines[0].strip(), lines[1].strip()
                 if not port.isdecimal() or not path.startswith("/devtools/browser/"):
+                    last_error[0] = f"DevToolsActivePort 内容无效：port={port!r}, path={path!r}"
                     return False
                 endpoint = f"ws://127.0.0.1:{port}{path}"
-                self._browser = self._pw.chromium.connect_over_cdp(endpoint, timeout=1500)
-                self._context = self._browser.contexts[0]
+                browser = self._pw.chromium.connect_over_cdp(endpoint, timeout=1500)
+                self._browser = browser
+                try:
+                    self._context = browser.contexts[0]
+                except Exception:
+                    try:
+                        browser.close()
+                    except Exception:
+                        pass
+                    self._browser = None
+                    raise
+                last_error[0] = ""
                 return True
-            except (OSError, ValueError):
-                return False
-            except Exception:
+            except Exception as exc:
+                last_error[0] = f"{type(exc).__name__}: {str(exc)[:200]}"
                 return False
 
         if connect():
             return
         # Distinguish our startup blank from any pre-existing/restored blank tab.
         blank = "about:blank#bangxue-" + uuid.uuid4().hex
-        executable = self.executable_path or self._pw.chromium.executable_path
+        default_exe = self._pw.chromium.executable_path
+        fallback_exe = default_exe if default_exe and Path(default_exe).is_file() else None
+        executable = self.executable_path or fallback_exe or installed_system_chrome() or default_exe
         args = [str(executable), f"--user-data-dir={profile}",
                 "--remote-debugging-port=0", "--remote-debugging-address=127.0.0.1",
                 "--no-first-run", "--no-default-browser-check"]
@@ -119,21 +230,29 @@ class PlaywrightDriver(Driver):
                     self._startup_tab = page
                 return
             if self._process.poll() is not None:
+                last_error[0] = f"浏览器进程提前退出（退出码 {self._process.returncode}）；{last_error[0]}"
                 break
             time.sleep(.1)
-        raise RuntimeError("无法连接专用 Chromium 配置，请核对该配置是否已被其他浏览器占用")
+        detail = last_error[0] or "20 秒内未完成连接"
+        proc, self._process = self._process, None
+        self._context = None
+        self._browser = None
+        _stop_process(proc, first_wait=0)
+        raise RuntimeError(f"无法连接专用 Chromium 配置（{detail}），请核对该配置是否已被其他浏览器占用")
 
     def _chromium_installed(self):
         if self.executable_path is not None:
             return Path(self.executable_path).is_file()
         try:
-            from playwright.sync_api import sync_playwright
-            pw = sync_playwright().start()
-            exe = pw.chromium.executable_path
-            pw.stop()
-            return bool(exe and os.path.exists(exe))
+            if self._pw is not None:
+                exe = self._pw.chromium.executable_path
+            else:
+                exe = _playwright_chromium_executable()
+            if exe and Path(exe).is_file():
+                return True
         except Exception:
-            return False
+            pass
+        return installed_system_chrome() is not None
 
     def available(self):
         if self._context is not None:
@@ -183,10 +302,16 @@ class PlaywrightDriver(Driver):
         if not created and (not self.owns(self._tab(page)) or not self.current_matches()):
             raise RuntimeError("无法核实当前标签归属")
         try:
-            page.goto(url, wait_until="domcontentloaded")
+            goto_kwargs = {"wait_until": "domcontentloaded"}
+            if self._timeout_ms:
+                goto_kwargs["timeout"] = self._timeout_ms
+            page.goto(url, **goto_kwargs)
         except Exception:
             if created:
-                page.close()
+                try:
+                    page.close()
+                except Exception:
+                    pass
             raise
         self._current_page = page
         tab = self._tab(page)
@@ -195,15 +320,22 @@ class PlaywrightDriver(Driver):
         return tab
 
     def use(self, tab, retries=None):
-        page = self._page(tab)
-        if page is None:
-            return False
-        self._current_page = page
-        page.bring_to_front()
-        self._active_url = page.url
-        zoom = "" if not self.zoom or self.zoom == 100 else str(self.zoom / 100)
-        page.evaluate("(zoom) => document.documentElement.style.zoom = zoom", zoom)
-        return True
+        attempts = 1 if retries is None else max(0, int(retries))
+        for attempt in range(attempts):
+            try:
+                page = self._page(tab)
+                if page is not None:
+                    self._current_page = page
+                    page.bring_to_front()
+                    self._active_url = page.url
+                    zoom = "" if not self.zoom or self.zoom == 100 else str(self.zoom / 100)
+                    page.evaluate("(zoom) => document.documentElement.style.zoom = zoom", zoom)
+                    return True
+            except Exception:
+                pass
+            if attempt + 1 < attempts:
+                time.sleep(0.1)
+        return False
 
     def _select_current(self, url):
         if self._current_page is None or self._current_page.is_closed():
@@ -238,8 +370,9 @@ class PlaywrightDriver(Driver):
     def hover(self, x, y):
         try:
             self._current_page.mouse.move(x, y)
+            return True
         except Exception:
-            pass
+            return False
 
     def owns(self, tab):
         page = self._owned_pages.get(tab.id)
@@ -295,29 +428,59 @@ class PlaywrightDriver(Driver):
             pass
 
     def shutdown(self):
-        """断开 CDP；专用窗口里用户新开的页面可继续使用。"""
+        """回收本驱动资源。
+
+        - `profile_dir` 专用浏览器模式：关闭本驱动登记的自有标签和启动空白页，随后关闭
+          整个专用浏览器进程（包括用户在该专用窗口中手动打开的页面）。专用浏览器由本驱动
+          拉起，必须回收整棵进程树以释放配置目录锁与缓存句柄，避免残留后台进程。
+        - CDP 连接模式（未设 `profile_dir`）：只断开调试连接，不关闭用户的 Chrome。
+
+        每个清理步骤都有独立异常保护，单项失败不会中断后续步骤和子进程回收。
+        """
+        proc, self._process = self._process, None
         try:
-            if self.profile_dir and self._context is not None:
-                self.close_all()
-                if self._startup_tab is not None:
-                    page = self._startup_tab
-                    if not page.is_closed() and page.url == "about:blank":
-                        page.close()
-                # Browser.close terminates the dedicated Chromium tree, including
-                # Windows utility children that retain cache files after tab close.
-                self._browser.close()
+            if self.profile_dir:
+                try:
+                    if self._context is not None:
+                        self.close_all()
+                except Exception:
+                    pass
+                try:
+                    if self._startup_tab is not None:
+                        page = self._startup_tab
+                        if not page.is_closed() and page.url == "about:blank":
+                            page.close()
+                except Exception:
+                    pass
+                try:
+                    if self._browser is not None:
+                        session = self._browser.new_browser_cdp_session()
+                        try:
+                            session.send("Browser.close")
+                        finally:
+                            try:
+                                session.detach()
+                            except Exception:
+                                pass
+                except Exception:
+                    pass
+                try:
+                    if self._browser is not None:
+                        self._browser.close()
+                except Exception:
+                    pass
         finally:
-            if self._pw is not None:
-                self._pw.stop()
+            try:
+                if self._pw is not None:
+                    self._pw.stop()
+            except Exception:
+                pass
             self._pw = self._context = self._browser = self._current_page = None
-            self._target_ids.clear()
-            self._owned_urls.clear()
-            self._owned_pages.clear()
+            for reset in (self._target_ids.clear, self._owned_urls.clear,
+                          self._owned_pages.clear):
+                try:
+                    reset()
+                except Exception:
+                    pass
             self._startup_tab = None
-            if self._process is not None:
-                if self._process.poll() is None:
-                    try:
-                        self._process.wait(timeout=10)
-                    except subprocess.TimeoutExpired:
-                        pass
-                self._process = None
+            _stop_process(proc, first_wait=10.0)
