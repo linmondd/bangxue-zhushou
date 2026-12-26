@@ -275,7 +275,7 @@ class WebBridgeRegressionTests(unittest.TestCase):
             ev.reset_mock()
             d.zoom = 80
             self.assertTrue(d.use(tab))
-            self.assertIn('document.documentElement.style.zoom = "0.80"', [c.args[0] for c in ev.call_args_list])
+            self.assertIn('document.documentElement.style.zoom = "0.8"', [c.args[0] for c in ev.call_args_list])
 
     def test_verify_record_matches_token_and_url_for_reconnect(self):
         d = WebBridgeDriver()

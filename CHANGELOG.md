@@ -8,6 +8,9 @@
 - MCP `bangxue_status(live=True)` 的状态读取与活体检查合并到同一单线程任务执行，消除竞态。
 - Playwright 专用浏览器连接超时或关闭时可靠回收子进程（`terminate`/`kill` 兜底）；改用 CDP `Browser.close` 关闭专用浏览器进程树，修复 `browser.close()` 仅断开 CDP 导致每次空等 10 秒并残留 Chromium 的问题；连接失败报告最后一次错误摘要，清理步骤互相隔离异常。
 - WebBridge `opened_by` 兼容 `data: null`，`open` 写入创建凭据失败时回收刚打开的新标签；`verify_record` 通过 `window.__bangxuePageToken` 与 URL 原子核验支持重连关页，并说明 URL 选择上下文的协议限制；`use` 切回 100% 时重置页面缩放。
+- 驱动契约统一：`Driver` 基类补齐 `__init__`、`opened_by`、`verify_record`、`shutdown` 声明；双驱动 `use(tab, retries=None)`、`zoom=100` 缩放重置、`eval` 返回 `{"error": ...}`、`hover` 返回布尔值不抛异常、`shutdown` 语义一致（WebBridge 为无害 no-op）。`get_driver` 尊重显式 `executable_path` 并向 `PlaywrightDriver` 透传 `timeout`；内置 Chromium 路径解析结果缓存，避免每次探测重启 Playwright 运行时。
+- `flow.py`（原 1035 行）拆分为 `catalog.py`、`player.py`、`page_guard.py`，JS 片段集中到 `page_js.py`，共享底层工具在 `flow_common.py`；`flow.py` 保留为兼容门面，既有导入、私有辅助函数引用与 monkeypatch 路径全部兼容。
+- 播放器探测改为策略链：优先标准 HTML5 `<video>`，Vue 2 `__vue__`/`$children` 降为兜底适配器；倍速设置优先可见菜单并回读标签与速率，纯 HTML5 页面无倍速菜单时使用标准 `playbackRate` 设置并回读，标签存在但不一致时仍判 `rate_mismatch`。
 
 ## 0.3.2 — 2026-11-22
 

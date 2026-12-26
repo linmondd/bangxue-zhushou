@@ -6,14 +6,13 @@ class WebBridgeDriver(Driver):
     name = "webbridge"
 
     def __init__(self, base="http://127.0.0.1:10086/command", session="帮学助手", timeout=20, zoom=100):
+        super().__init__()
         self.base = base
         self.session = session
         self.timeout = timeout
         self.zoom = zoom
         self._current = None
         self._opener_tokens = {}
-        self._owned_urls = {}
-        self._active_url = ""
 
     def _cmd(self, action, args):
         body = json.dumps({"action": action, "args": args, "session": self.session}).encode("utf-8")
@@ -34,10 +33,11 @@ class WebBridgeDriver(Driver):
 
     def list_tabs(self):
         r = self._cmd("list_tabs", {})
-        if not isinstance(r, dict) or "data" not in r:
+        data = r.get("data") if isinstance(r, dict) else None
+        if not isinstance(data, dict):
             return None
         try:
-            return [Tab(t["tabId"], t["url"]) for t in r["data"]["tabs"]]
+            return [Tab(t["tabId"], t["url"]) for t in (data.get("tabs") or [])]
         except Exception:
             return None
 
@@ -89,8 +89,8 @@ class WebBridgeDriver(Driver):
 
     def use(self, tab, retries=None):
         """WebBridge 只能按 URL 选标签，且多标签下常打错——用 current_url 回验重试。"""
-        retries = retries if retries is not None else 3
-        for _ in range(retries):
+        retries = 3 if retries is None else retries
+        for _ in range(max(0, int(retries))):
             tabs = self.list_tabs() or []
             match = next((t for t in tabs if t.id == tab.id), None)
             if match is None or sum(t.url == match.url for t in tabs) != 1:
@@ -100,7 +100,7 @@ class WebBridgeDriver(Driver):
                 self._current = match
                 self._active_url = match.url
                 self.bring_to_front()
-                zoom = "" if not self.zoom or self.zoom == 100 else f"{self.zoom/100:.2f}"
+                zoom = "" if not self.zoom or self.zoom == 100 else str(self.zoom / 100)
                 self.eval("document.documentElement.style.zoom = " + json.dumps(zoom))
                 return True
             time.sleep(0.3)
@@ -174,10 +174,24 @@ class WebBridgeDriver(Driver):
         return None
 
     def eval(self, js):
-        r = self._cmd("evaluate", {"code": js})
-        if isinstance(r, dict) and isinstance(r.get("data"), dict):
-            return r["data"].get("value", r)
-        return r
+        try:
+            r = self._cmd("evaluate", {"code": js})
+        except Exception as e:
+            return {"error": str(e)[:200] or type(e).__name__}
+        if not isinstance(r, dict):
+            return r
+        if r.get("parse_error") or r.get("error"):
+            return {"error": str(r.get("error") or r.get("parse_error"))[:200]}
+        data = r.get("data")
+        if isinstance(data, dict):
+            if data.get("error"):
+                return {"error": str(data["error"])[:200]}
+            if "value" in data:
+                return data["value"]
+            return data
+        if data is not None:
+            return data
+        return {"error": "evaluate 未返回数据"}
 
     def _candidates(self):
         tabs = self.list_tabs() or []
@@ -207,11 +221,17 @@ class WebBridgeDriver(Driver):
         self._active_url = url
 
     def hover(self, x, y):
-        url = self._candidates()
-        if not url:
-            raise RuntimeError("无法核对当前操作标签")
-        self._cmd("cdp", {"method": "Input.dispatchMouseEvent", "params": {"type": "mouseMoved", "x": x, "y": y}})
-        time.sleep(0.2)
+        try:
+            url = self._candidates()
+            if not url:
+                return False
+            result = self._cmd("cdp", {"method": "Input.dispatchMouseEvent", "params": {"type": "mouseMoved", "x": x, "y": y}})
+            time.sleep(0.2)
+            if isinstance(result, dict) and (result.get("error") or result.get("parse_error")):
+                return False
+            return True
+        except Exception:
+            return False
 
     def close(self, tab):
         if not self.owns(tab) or not self.use(tab) or self.current_url() != tab.url:
@@ -231,3 +251,7 @@ class WebBridgeDriver(Driver):
     def bring_to_front(self):
         self._cmd("cdp", {"method": "Page.bringToFront", "params": {}})
         time.sleep(0.3)
+
+    def shutdown(self):
+        """无害 no-op：WebBridge 连接的是用户浏览器，不持有也不关闭浏览器进程或标签。"""
+        return None
