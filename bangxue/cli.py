@@ -283,8 +283,21 @@ def cmd_watch(args):
         _shutdown_driver(d)
 
 
+_CLI_EPILOG = """命令分组:
+  主推入口（对用户和 Agent 唯一推荐，统一走面板状态机）:
+    panel、agent（MCP 对应 bangxue_agent），以及准备命令 site、login、doctor
+  高级 / 排障命令（直接读写单班或范围状态文件，不与面板任务混用同一范围）:
+    capture、start、scope、run、monitor、watch、audit、status、stop、resume
+"""
+
+
 def build_parser():
-    p = argparse.ArgumentParser(prog="bangxue", description="帮学助手 CLI")
+    p = argparse.ArgumentParser(
+        prog="bangxue",
+        description="帮学助手 CLI。主推 bangxue agent / 面板（MCP 用 bangxue_agent）；其余底层命令见高级/排障分组。",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=_CLI_EPILOG,
+    )
     p.add_argument("--driver", default="auto", choices=["auto", "webbridge", "playwright"],
                    help="浏览器驱动（默认自动）")
     p.add_argument("--zoom", type=positive_int, default=100,
@@ -294,7 +307,7 @@ def build_parser():
     sub = p.add_subparsers(dest="cmd", required=True)
 
     from . import panel_client
-    panel_cli = sub.add_parser("panel", help="打开本机图形控制面板")
+    panel_cli = sub.add_parser("panel", help="主推：打开本机图形控制面板（统一任务状态机）")
     panel_cli.add_argument("--background", action="store_true", help="在后台运行，不自动打开面板标签")
     panel_cli.set_defaults(fn=cmd_panel)
     panel_client.add_parser(sub)
@@ -303,13 +316,13 @@ def build_parser():
     config.add_argument("--url", required=True)
     config.set_defaults(fn=lambda args: print("本机学习平台已设置为 " + site_config.save(args.url)))
 
-    c = sub.add_parser("capture", help="提取课程表并生成状态文件")
+    c = sub.add_parser("capture", help="高级/排障：提取课程表并生成独立状态文件")
     c.add_argument("--workshop", required=True, help="专题班链接或 workshopId")
     c.add_argument("--state", default="bangxue_state.json")
     c.add_argument("--concurrency", type=positive_int, default=5)
     c.set_defaults(fn=cmd_capture)
 
-    s = sub.add_parser("start", help="起播指定数量课程")
+    s = sub.add_parser("start", help="高级/排障：对单班状态文件直接起播指定数量课程")
     s.add_argument("--state", default="bangxue_state.json")
     s.add_argument("--concurrency", type=positive_int, default=5)
     s.set_defaults(fn=cmd_start)
@@ -321,7 +334,7 @@ def build_parser():
     t.add_argument("--live", action="store_true", help="实时读取在播状态")
     t.set_defaults(fn=cmd_status)
 
-    scp = sub.add_parser("scope", help="从资源库自动生成范围文件")
+    scp = sub.add_parser("scope", help="高级/排障：从资源库生成范围文件（日常用 agent discover）")
     scp.add_argument("--tab", default=None, help="资源库里的栏目名（默认当前栏目）")
     scp.add_argument("--out", default="bangxue_scope.json")
     scp.set_defaults(fn=cmd_scope)
@@ -351,7 +364,7 @@ def build_parser():
     dc = sub.add_parser("doctor", help="环境自检：Python/驱动/登录状态")
     dc.set_defaults(fn=cmd_doctor)
 
-    r = sub.add_parser("run", help="按班级范围自动续班（刷完一个自动找下一个）")
+    r = sub.add_parser("run", help="高级/排障：按范围文件直接巡检（日常用 agent start）")
     r.add_argument("--scope", default="bangxue_scope.json", help="范围文件（班级列表）")
     r.add_argument("--state-dir", default="bangxue_classes", help="各班状态文件目录")
     r.add_argument("--concurrency", type=positive_int, default=5)
@@ -363,14 +376,14 @@ def build_parser():
     r.add_argument("--max-seconds", type=positive_int, default=1200, help="单轮硬超时秒数")
     r.set_defaults(fn=cmd_run)
 
-    m = sub.add_parser("monitor", help="跑一轮巡检（可 --loop）")
+    m = sub.add_parser("monitor", help="高级/排障：对单班状态文件跑巡检（可 --loop）")
     m.add_argument("--state", default="bangxue_state.json")
     m.add_argument("--loop", action="store_true")
     m.add_argument("--interval", type=positive_int, default=1, help="循环间隔分钟")
     m.add_argument("--max-seconds", type=positive_int, default=900, help="单轮硬超时秒数")
     m.set_defaults(fn=cmd_monitor)
 
-    w = sub.add_parser("watch", help="常驻看门狗：每 N 秒巡检所有在播班")
+    w = sub.add_parser("watch", help="高级/排障：常驻看门狗，每 N 秒巡检所有在播班")
     w.add_argument("--state-dir", default="bangxue_classes")
     w.add_argument("--interval", type=positive_int, default=60, help="巡检间隔秒数（须大于零）")
     w.set_defaults(fn=cmd_watch)

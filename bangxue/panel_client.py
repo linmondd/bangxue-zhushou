@@ -132,7 +132,7 @@ def cli(args):
 
 
 def add_parser(sub):
-    command = sub.add_parser("agent", help="让 Agent 操作本机学习任务并读取 JSON 结果")
+    command = sub.add_parser("agent", help="主推：让 Agent 通过面板状态机操作本机学习任务并读取 JSON 结果")
     command.add_argument("--output", help="将 JSON 写入本机文件（桌面版可用）")
     actions = command.add_subparsers(dest="operation", required=True)
     actions.add_parser("status", help="读取当前任务、结果和待处理事项")

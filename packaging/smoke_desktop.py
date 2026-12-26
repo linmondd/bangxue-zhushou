@@ -13,18 +13,26 @@ from zipfile import ZipFile
 DELIVERY = Path(__file__).resolve().parents[1] / "delivery"
 
 
+def _windows_zip():
+    machine = platform.machine().lower()
+    arch = "arm64" if machine in ("arm64", "aarch64") else "x64"
+    return DELIVERY / f"Bangxue-Windows-{arch}.zip"
+
+
 with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     root = Path(tmp)
     unpacked = root / "中文 解压目录"
     unpacked.mkdir()
     env = os.environ.copy()
     env["BANGXUE_PANEL_ROOT"] = str(root / "state")
+    env["BANGXUE_HOME"] = str(root / "home")
+    env["BANGXUE_DISABLE_DIALOG"] = "1"
     if sys.platform == "darwin":
         archive = DELIVERY / f"Bangxue-macOS-{platform.machine()}.zip"
         subprocess.run(["ditto", "-x", "-k", str(archive), str(unpacked)], check=True)
         executable = unpacked / "帮学助手.app/Contents/MacOS/帮学助手"
     elif sys.platform == "win32":
-        with ZipFile(DELIVERY / "Bangxue-Windows-x64.zip") as archive:
+        with ZipFile(_windows_zip()) as archive:
             archive.extractall(unpacked)
         executable = unpacked / "帮学助手/帮学助手.exe"
         env["PLAYWRIGHT_BROWSERS_PATH"] = str(root / "empty-cache")
